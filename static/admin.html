@@ -275,6 +275,36 @@
   .meter-fill.warm { background: var(--warning); }
   .meter-fill.hot { background: var(--danger); }
 
+  .timing-hint {
+    color: var(--text-dim);
+    font-size: 13px;
+    line-height: 1.45;
+    margin-bottom: 16px;
+  }
+
+  .timing-field { margin-bottom: 14px; }
+
+  .timing-label {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 6px;
+  }
+
+  .timing-label label { margin-bottom: 0; }
+
+  .timing-value {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .timing-slider {
+    width: 100%;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
   /* --- Language management --- */
 
   /* Why the language list is locked. Neutral when this PC is captions-only by
@@ -470,6 +500,26 @@
       <input type="text" class="lang-search" id="lang-search" placeholder="Search languages...">
       <ul class="lang-list" id="lang-list"></ul>
     </div>
+  </div>
+
+  <div class="card">
+    <h2>Caption timing</h2>
+    <p class="timing-hint">A phrase is sent at the next pause after the minimum, or at the maximum if the speaker keeps going. The next phrase uses the new times. The usual setting is 5 s and 10 s — shorter phrases were less accurate when this was measured.</p>
+    <div class="timing-field">
+      <div class="timing-label">
+        <label for="min-chunk">Minimum</label>
+        <span class="timing-value" id="min-chunk-value">5 s</span>
+      </div>
+      <input class="timing-slider" type="range" id="min-chunk" min="1" max="30" step="1" value="5">
+    </div>
+    <div class="timing-field">
+      <div class="timing-label">
+        <label for="max-chunk">Maximum</label>
+        <span class="timing-value" id="max-chunk-value">10 s</span>
+      </div>
+      <input class="timing-slider" type="range" id="max-chunk" min="1" max="30" step="1" value="10">
+    </div>
+    <button class="refresh-btn" id="chunk-reset" type="button">Reset to 5 s / 10 s</button>
   </div>
 
   <div class="card">
@@ -750,6 +800,14 @@ async function updateStatus() {
     // Test Mic button — hide while capturing (meter is already live from capture)
     monitorBtn.style.display = data.capturing ? 'none' : '';
 
+    // Caption timing — leave the sliders alone while they are being dragged
+    // or while a save is still in flight, so a poll cannot snap them back.
+    if (data.chunking && !chunkingBusy
+        && document.activeElement !== minChunk
+        && document.activeElement !== maxChunk) {
+      applyChunking(data.chunking);
+    }
+
     // Sync local monitor state with server (e.g. if server restarted)
     if (!data.monitoring && isMonitoring) {
       isMonitoring = false;
@@ -891,9 +949,111 @@ async function toggleLang(code, enable) {
 
 langSearch.addEventListener('input', renderLanguages);
 
+// ============================================================================
+// CAPTION TIMING
+// ============================================================================
+// Two sliders: don't cut a phrase before the minimum, always cut by the maximum.
+// Releasing a slider saves immediately. The server applies it on the next check
+// of the live caption loop, so captioning does not have to be stopped.
+
+const minChunk = document.getElementById('min-chunk');
+const maxChunk = document.getElementById('max-chunk');
+const minChunkValue = document.getElementById('min-chunk-value');
+const maxChunkValue = document.getElementById('max-chunk-value');
+const chunkReset = document.getElementById('chunk-reset');
+
+let appliedChunkMin = 5;
+let appliedChunkMax = 10;
+let chunkDefaultMin = 5;
+let chunkDefaultMax = 10;
+let chunkingBusy = false;
+let chunkSaveSeq = 0;
+
+function syncChunkLabels() {
+  minChunkValue.textContent = minChunk.value + ' s';
+  maxChunkValue.textContent = maxChunk.value + ' s';
+}
+
+function showChunkWindow(minSeconds, maxSeconds) {
+  minChunk.value = minSeconds;
+  maxChunk.value = maxSeconds;
+  syncChunkLabels();
+}
+
+function applyChunking(data) {
+  if (!data || data.min_seconds == null || data.max_seconds == null) return;
+  minChunk.min = data.floor;
+  minChunk.max = data.ceiling;
+  maxChunk.min = data.floor;
+  maxChunk.max = data.ceiling;
+  chunkDefaultMin = data.default_min;
+  chunkDefaultMax = data.default_max;
+  chunkReset.textContent = 'Reset to ' + data.default_min + ' s / ' + data.default_max + ' s';
+  appliedChunkMin = data.min_seconds;
+  appliedChunkMax = data.max_seconds;
+  if (Number(minChunk.value) !== data.min_seconds || Number(maxChunk.value) !== data.max_seconds) {
+    showChunkWindow(data.min_seconds, data.max_seconds);
+  }
+}
+
+async function loadChunking() {
+  try {
+    const res = await fetch('/api/chunking');
+    applyChunking(await res.json());
+  } catch (e) {
+    // Status polling will fill these in once the server answers.
+  }
+}
+
+async function saveChunking() {
+  const seq = ++chunkSaveSeq;
+  const body = {
+    min_seconds: Number(minChunk.value),
+    max_seconds: Number(maxChunk.value),
+  };
+  chunkingBusy = true;
+  try {
+    const res = await fetch('/api/chunking', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (seq !== chunkSaveSeq) return;
+    if (!res.ok || data.error) {
+      showError(data.error || 'Could not change caption timing');
+      showChunkWindow(appliedChunkMin, appliedChunkMax);
+      return;
+    }
+    applyChunking(data);
+  } catch (e) {
+    if (seq !== chunkSaveSeq) return;
+    showError('Could not change caption timing');
+    showChunkWindow(appliedChunkMin, appliedChunkMax);
+  } finally {
+    if (seq === chunkSaveSeq) chunkingBusy = false;
+  }
+}
+
+minChunk.addEventListener('input', () => {
+  if (Number(minChunk.value) > Number(maxChunk.value)) maxChunk.value = minChunk.value;
+  syncChunkLabels();
+});
+maxChunk.addEventListener('input', () => {
+  if (Number(maxChunk.value) < Number(minChunk.value)) minChunk.value = maxChunk.value;
+  syncChunkLabels();
+});
+minChunk.addEventListener('change', saveChunking);
+maxChunk.addEventListener('change', saveChunking);
+chunkReset.addEventListener('click', () => {
+  showChunkWindow(chunkDefaultMin, chunkDefaultMax);
+  saveChunking();
+});
+
 // Init
 loadServerInfo();
 loadLanguages();
+loadChunking();
 loadDevices().then(() => updateStatus());
 setInterval(updateStatus, 500);
 </script>

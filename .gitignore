@@ -222,6 +222,11 @@ openear.pid
 # committing it would push one PC's choice onto every other install.
 mode.json
 
+# This machine's caption timing, set from the admin page. Per-machine —
+# committing it would push one PC's experiment onto every other install.
+# Absent means the measured defaults, 5s and 10s.
+chunking.json
+
 # Development/test tools (not for release)
 test/
 BENCHMARK_REPORT.md
