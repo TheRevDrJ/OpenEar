@@ -129,14 +129,23 @@ exit /b 1
 
 :: ============================================================================
 :stop
-::   Kills any process on port 80, plus any pythonw running server.py.
+::   Kills the process listening on port 80, plus any pythonw running server.py.
 ::   This catches both the active server AND any stale processes that
 ::   failed to bind but are still holding GPU memory.
+::
+::   The port check has to be exact. findstr treats a space as "or", so the old
+::   search for ":80 " was really a search for ":80" and matched vMix on 8088
+::   (and anything on 8099 or 8000). stop then taskkill'd that PID, and vMix
+::   went down with OpenEar. find_pid uses findstr /C: so the space is literal
+::   and only port 80 matches. A listener that is not python is left alone, so
+::   a program that has taken port 80 itself is not killed either.
 :: ============================================================================
 set "FOUND_SOMETHING=0"
 
-:: Kill whatever is on port 80
+:: Kill the listener on port 80 only when that listener is OpenEar.
 call :find_pid
+if defined RUNNING_PID call :pid_is_python !RUNNING_PID!
+if defined RUNNING_PID if not defined PID_IS_PYTHON set "RUNNING_PID="
 if defined RUNNING_PID (
     echo Stopping OpenEar on port 80 ^(PID: !RUNNING_PID!^)...
     taskkill /F /PID !RUNNING_PID! > nul 2>&1
@@ -268,12 +277,26 @@ exit /b 0
 
 :: ============================================================================
 :find_pid
-::   Finds the PID of whatever is listening on port 80.
-::   Sets RUNNING_PID if found, clears it if not.
+::   Finds the PID listening on local port 80. Sets RUNNING_PID, or clears it.
+::
+::   /C: is required. Without it findstr splits ":80 " on the space and searches
+::   for ":80", which is also how port 8088, 8099 and 8000 are written. vMix's
+::   web controller listens on 8088, so stop was killing vMix.
 :: ============================================================================
 set "RUNNING_PID="
-for /f "tokens=5" %%a in ('netstat -ano 2^>nul ^| findstr "LISTENING" ^| findstr ":80 "') do (
+for /f "tokens=5" %%a in ('netstat -ano 2^>nul ^| findstr "LISTENING" ^| findstr /C:":80 "') do (
     set "RUNNING_PID=%%a"
+)
+exit /b 0
+
+:: ============================================================================
+:pid_is_python
+::   Sets PID_IS_PYTHON if PID %1 is python.exe or pythonw.exe. vMix, http.sys
+::   and anything else listening on port 80 are not.
+:: ============================================================================
+set "PID_IS_PYTHON="
+for /f "tokens=1 delims=," %%i in ('tasklist /FI "PID eq %1" /FO CSV /NH 2^>nul') do (
+    echo %%~i | findstr /I /R "^python" >nul && set "PID_IS_PYTHON=1"
 )
 exit /b 0
 

@@ -17,13 +17,15 @@ Architecture:
   1. A sounddevice InputStream captures audio from a chosen input device.
   2. Audio arrives in ~100ms blocks via a callback into a thread-safe buffer.
   3. transcription_loop() cuts on VOICE ACTIVITY, not a fixed interval: it
-     accumulates at least MIN_CHUNK_DURATION (5s), then cuts at the next trailing
-     silence, hard-capping at MAX_CHUNK_DURATION (10s). That window is the delay
-     between speech and caption, and it is deliberate — the recogniser needs a
-     complete phrase to be accurate and to punctuate. Measured in a real
-     sanctuary: median chunk 7.7s, and 39% run to the 10s cap because preaching
-     rarely pauses for half a second. The first word of a chunk waits the whole
-     chunk; the last waits almost none.
+     accumulates at least min_chunk_duration, then cuts at the next trailing
+     silence, hard-capping at max_chunk_duration. The defaults are 5s and 10s.
+     The admin page can change both while captioning is live; the loop reads
+     them on every check, so the next phrase uses the new window. That window
+     is the delay between speech and caption, and the defaults are deliberate —
+     the recogniser needs a complete phrase to be accurate and to punctuate.
+     Measured in a real sanctuary at those defaults: median chunk 7.7s, and 39%
+     run to the 10s cap because preaching rarely pauses for half a second. The
+     first word of a chunk waits the whole chunk; the last waits almost none.
   4. **NVIDIA Parakeet** (onnx_asr) transcribes, on the CPU. Not Whisper. It is
      chosen for punctuation consistency, which the translator depends on.
   5. broadcast() sends each transcribed chunk to English clients the moment it
@@ -115,9 +117,19 @@ if LOG_TEXT:
 ASR_MODEL = openear_config.PARAKEET_MODEL  # NVIDIA Parakeet — natively punctuated output
 PORT = 80                   # Default HTTP port — no :port needed in URLs
 SAMPLE_RATE = 16000         # 16kHz — what Parakeet expects. Audio is resampled to this.
-MIN_CHUNK_DURATION = 5      # Don't cut before 5s — too little context for Parakeet.
-MAX_CHUNK_DURATION = 10     # Hard cap — always cut here even mid-speech.
-                            # WER tested at fixed intervals: 3s=14.4%, 5s=4.1%, 10s=3.0%.
+# Phrase window. Wait until the minimum, cut at the next pause, and always cut
+# at the maximum. 5s and 10s are the measured defaults (fixed-interval WER:
+# 3s=14.4%, 5s=4.1%, 10s=3.0%). The admin page changes these live; the loop
+# reads them every check. The choice is kept in chunking.json. A missing or
+# unusable file means these defaults.
+DEFAULT_MIN_CHUNK_DURATION = 5
+DEFAULT_MAX_CHUNK_DURATION = 10
+# Whole seconds, 1 through 30. Shorter than a second is finer than the 0.25s
+# poll and the 0.5s silence check; longer than 30s holds a phrase past half a minute.
+CHUNK_DURATION_FLOOR = 1
+CHUNK_DURATION_CEILING = 30
+min_chunk_duration = DEFAULT_MIN_CHUNK_DURATION
+max_chunk_duration = DEFAULT_MAX_CHUNK_DURATION
 SILENCE_THRESHOLD  = 0.005  # RMS below this = silence. Raise if cutting mid-speech;
                             # lower if not cutting at natural pauses. Range: 0.003–0.05.
                             # 0.005 optimal for close-mic'd SM58/lapel/headset.
@@ -394,6 +406,106 @@ def save_enabled_languages(codes: set[str]):
         json.dump({"enabled": sorted(codes)}, f, indent=2)
 
 enabled_languages: set[str] = load_enabled_languages()
+
+
+# ============================================================================
+# CAPTION TIMING (admin-controlled phrase window)
+# ============================================================================
+# min_chunk_duration / max_chunk_duration are the live values. They start at the
+# measured defaults and are replaced from chunking.json when that file is usable.
+# The admin page writes them while the server is running. transcription_loop
+# reads them on every check, so a change applies to the next phrase — audio
+# already buffered is cut on the next check if it is already past the new maximum.
+
+CHUNKING_FILE = Path(__file__).parent / "chunking.json"
+
+
+def chunk_seconds(value, label: str) -> int:
+    """A whole number of seconds inside the allowed window, or ValueError.
+
+    Bool is rejected on purpose: it is a subclass of int, and True would
+    otherwise become a 1-second window.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a whole number of seconds.")
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError(f"{label} must be a whole number of seconds.")
+    seconds = int(value)
+    if seconds < CHUNK_DURATION_FLOOR or seconds > CHUNK_DURATION_CEILING:
+        raise ValueError(
+            f"{label} must be between {CHUNK_DURATION_FLOOR} and "
+            f"{CHUNK_DURATION_CEILING} seconds."
+        )
+    return seconds
+
+
+def chunking_state() -> dict:
+    """What the admin page shows and what a change request echoes back."""
+    return {
+        "min_seconds": min_chunk_duration,
+        "max_seconds": max_chunk_duration,
+        "floor": CHUNK_DURATION_FLOOR,
+        "ceiling": CHUNK_DURATION_CEILING,
+        "default_min": DEFAULT_MIN_CHUNK_DURATION,
+        "default_max": DEFAULT_MAX_CHUNK_DURATION,
+    }
+
+
+def load_chunk_window() -> None:
+    """Apply chunking.json if it holds a usable window. Otherwise keep the defaults.
+
+    A bad file is logged and left on disk. The next successful change from the
+    admin page overwrites it. Nothing here rewrites the file on its own, so a
+    typo can be fixed by hand instead of being silently replaced.
+    """
+    global min_chunk_duration, max_chunk_duration
+    try:
+        with open(CHUNKING_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return
+    except (OSError, json.JSONDecodeError) as e:
+        logger.warning(
+            f"Caption timing file could not be read ({e}); "
+            f"using {DEFAULT_MIN_CHUNK_DURATION}s and {DEFAULT_MAX_CHUNK_DURATION}s"
+        )
+        return
+    if not isinstance(data, dict):
+        logger.warning(
+            "Caption timing file is not usable (not an object); "
+            f"using {DEFAULT_MIN_CHUNK_DURATION}s and {DEFAULT_MAX_CHUNK_DURATION}s"
+        )
+        return
+    try:
+        new_min = chunk_seconds(data.get("min_seconds"), "Minimum")
+        new_max = chunk_seconds(data.get("max_seconds"), "Maximum")
+        if new_min > new_max:
+            raise ValueError("minimum is above the maximum")
+    except ValueError as e:
+        logger.warning(
+            f"Caption timing file is not usable ({e}); "
+            f"using {DEFAULT_MIN_CHUNK_DURATION}s and {DEFAULT_MAX_CHUNK_DURATION}s"
+        )
+        return
+    min_chunk_duration = new_min
+    max_chunk_duration = new_max
+
+
+def save_chunk_window() -> None:
+    """Persist the live window. Raises OSError if the file cannot be written."""
+    with open(CHUNKING_FILE, "w", encoding="utf-8") as f:
+        json.dump(
+            {"min_seconds": min_chunk_duration, "max_seconds": max_chunk_duration},
+            f,
+            indent=2,
+        )
+        f.write("\n")
+
+
+load_chunk_window()
+logger.info(
+    f"Caption timing: {min_chunk_duration}s minimum, {max_chunk_duration}s maximum"
+)
 
 
 def effective_languages() -> set[str]:
@@ -746,10 +858,13 @@ async def transcription_loop():
     Uses Voice Activity Detection (VAD) to cut at natural speech boundaries
     rather than fixed time intervals. Every 0.25s it checks whether to cut:
 
-    1. Below MIN_CHUNK_DURATION: keep accumulating, not enough context yet
-    2. Between MIN and MAX: cut only if trailing audio is below SILENCE_THRESHOLD
+    1. Below min_chunk_duration: keep accumulating, not enough context yet
+    2. Between min and max: cut only if trailing audio is below SILENCE_THRESHOLD
        (speaker paused) — this gives Parakeet complete sentences
-    3. At MAX_CHUNK_DURATION: hard cut regardless, prevents runaway buffering
+    3. At max_chunk_duration: hard cut regardless, prevents runaway buffering
+
+    Both limits are read on every check, so an admin-page change applies to the
+    phrase in progress: audio already past the new maximum is cut on this check.
 
     Cutting at silence vs. mid-word significantly reduces WER because Parakeet
     sees complete phrases instead of arbitrary slices.
@@ -776,7 +891,7 @@ async def transcription_loop():
                 total_samples = sum(len(b) for b in audio_buffer)
                 accumulated = total_samples / SAMPLE_RATE
 
-                if accumulated < MIN_CHUNK_DURATION:
+                if accumulated < min_chunk_duration:
                     continue  # Not enough context yet — keep accumulating
 
                 # Check if the trailing SILENCE_WINDOW seconds is silent
@@ -792,7 +907,7 @@ async def transcription_loop():
                 rms = float(np.sqrt(np.mean(tail ** 2)))
                 at_silence = rms < SILENCE_THRESHOLD
 
-                if accumulated >= MAX_CHUNK_DURATION:
+                if accumulated >= max_chunk_duration:
                     cut_reason = f"max cap ({accumulated:.1f}s)"
                 elif at_silence:
                     cut_reason = f"silence (rms={rms:.4f}, {accumulated:.1f}s)"
@@ -1097,7 +1212,52 @@ async def api_status():
         "mode": MODE,
         "translation_available": translation_available(),
         "started": SERVER_STARTED,
+        "chunking": chunking_state(),
     }
+
+
+# ============================================================================
+# CAPTION TIMING API
+# ============================================================================
+
+@app.get("/api/chunking")
+async def get_chunking():
+    """The live phrase window, plus the limits and defaults the admin page labels."""
+    return chunking_state()
+
+
+@app.post("/api/chunking")
+async def set_chunking(body: dict):
+    """Change the phrase window. Applies to the next check of the live loop.
+
+    Both ends are required. The minimum may not sit above the maximum. The new
+    window is written to chunking.json before this returns, so a restart keeps
+    it; if that write fails, the live window is left where it was.
+    """
+    global min_chunk_duration, max_chunk_duration
+    if "min_seconds" not in body or "max_seconds" not in body:
+        return api_error("Send both the minimum and the maximum.")
+    try:
+        new_min = chunk_seconds(body.get("min_seconds"), "Minimum")
+        new_max = chunk_seconds(body.get("max_seconds"), "Maximum")
+    except ValueError as e:
+        return api_error(str(e))
+    if new_min > new_max:
+        return api_error("Minimum must be at or below the maximum.")
+    if new_min == min_chunk_duration and new_max == max_chunk_duration:
+        return chunking_state()
+
+    previous = (min_chunk_duration, max_chunk_duration)
+    min_chunk_duration = new_min
+    max_chunk_duration = new_max
+    try:
+        save_chunk_window()
+    except OSError as e:
+        min_chunk_duration, max_chunk_duration = previous
+        logger.error(f"Caption timing could not be saved: {e}")
+        return api_error("The new times could not be saved.")
+    logger.info(f"Caption timing set to {new_min}s minimum, {new_max}s maximum")
+    return chunking_state()
 
 
 # ============================================================================
