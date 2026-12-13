@@ -16,6 +16,15 @@ of the work.
 
 ---
 
+## 0.13.1 — Stopping OpenEar no longer stops other programs
+
+- **`openear.bat` looks for exactly port 80.** Its search for the server also matched
+  any port beginning with 80, such as 8088, which is where vMix's web controller
+  listens. With vMix running, `start` reported OpenEar as already running and quit,
+  and `stop` or `restart` force-closed vMix, which then lost its cameras. The search
+  is now exact, and `stop` only closes the program on port 80 if it is OpenEar's own
+  Python.
+
 ## 0.13.0 — Start OpenEar from a shortcut, and a setup that installs on new Windows 11 PCs
 
 A volunteer should be able to run OpenEar without typing commands, and setup should
