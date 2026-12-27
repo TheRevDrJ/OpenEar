@@ -44,7 +44,7 @@ A launch flag, --captions-only or --translation, overrides the file for one run.
   index.html  — the congregant view; WebSocket in, text out.
 """
 
-VERSION = "0.13.1"
+VERSION = "0.13.2"
 
 import os
 import sys
@@ -143,6 +143,54 @@ logger.addHandler(_console)
 _file = logging.handlers.RotatingFileHandler(LOG_FILE, maxBytes=5_000_000, backupCount=5, encoding="utf-8")
 _file.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
 logger.addHandler(_file)
+
+# ============================================================================
+# FULL PROCESSOR SPEED (Windows)
+# ============================================================================
+
+def request_full_speed():
+    """Opt this process out of Windows' power throttling.
+
+    Windows 11 treats a program with no visible window as background work: it
+    runs it at a low clock speed, on the efficiency cores where the processor
+    has them. OpenEar runs with no window, so that is what it can get. Measured
+    on an i5-13420H laptop, plugged in: 10 s of speech took 7.2 s to transcribe
+    throttled and 0.9 s with this call, in the same process.
+
+    Affects this process only. Needs no administrator rights and changes no
+    system setting. Never raises: a slow server is better than none.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class PROCESS_POWER_THROTTLING_STATE(ctypes.Structure):
+            _fields_ = [("Version", wintypes.ULONG),
+                        ("ControlMask", wintypes.ULONG),
+                        ("StateMask", wintypes.ULONG)]
+
+        EXECUTION_SPEED = 0x1       # PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        PROCESS_POWER_THROTTLING = 4  # PROCESS_INFORMATION_CLASS
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.SetProcessInformation.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        # ControlMask takes the choice away from Windows; StateMask 0 chooses "off".
+        state = PROCESS_POWER_THROTTLING_STATE(1, EXECUTION_SPEED, 0)
+        if not kernel32.SetProcessInformation(
+                kernel32.GetCurrentProcess(), PROCESS_POWER_THROTTLING,
+                ctypes.byref(state), ctypes.sizeof(state)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        logger.info("Windows power throttling is off for OpenEar")
+    except Exception as e:
+        logger.warning(f"Could not turn off Windows power throttling; captions may be slow: {e}")
+
+
+# Before the models load: throttling slows loading them as well.
+request_full_speed()
 
 # ============================================================================
 # MODE — captions only, or captions + translation

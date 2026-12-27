@@ -16,6 +16,14 @@ of the work.
 
 ---
 
+## 0.13.2 — Full speed on laptops
+
+- **Windows no longer slows OpenEar down.** Windows 11 treats a program with no window
+  as background work and can run it on a laptop's slow, power-saving cores. On a 13th
+  generation Core i5, captioning ten seconds of speech took about seven seconds. OpenEar
+  now asks Windows for full speed, and the same speech takes under one second. It applies
+  to OpenEar only and changes no Windows setting.
+
 ## 0.13.1 — Stopping OpenEar no longer stops other programs
 
 - **`openear.bat` looks for exactly port 80.** Its search for the server also matched
