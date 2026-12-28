@@ -279,6 +279,11 @@ Translated captions wait one step longer. Translation works on whole
 sentences, so they appear when the sentence ends — usually a few seconds
 after the English.
 
+To get captions up sooner, lower "Shortest phrase" on the admin page, from
+5 seconds (the default) down to 1. You can change it while captions are
+running. Captions come sooner, with a few more wrong words. A speaker who
+rarely pauses will see less difference.
+
 Tip for whoever speaks first: open with a sentence that does not matter,
 such as telling people how to connect ("Captions are on today — scan the
 QR code in your bulletin to follow along"). The first phrase of a service

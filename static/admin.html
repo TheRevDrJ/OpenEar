@@ -275,6 +275,36 @@
   .meter-fill.warm { background: var(--warning); }
   .meter-fill.hot { background: var(--danger); }
 
+  .timing-hint {
+    color: var(--text-dim);
+    font-size: 13px;
+    line-height: 1.45;
+    margin-bottom: 16px;
+  }
+
+  .timing-field { margin-bottom: 14px; }
+
+  .timing-label {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 6px;
+  }
+
+  .timing-label label { margin-bottom: 0; }
+
+  .timing-value {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .timing-slider {
+    width: 100%;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
   /* --- Language management --- */
 
   /* Why the language list is locked. Neutral when this PC is captions-only by
@@ -469,6 +499,18 @@
       <div class="lang-notice" id="lang-notice"></div>
       <input type="text" class="lang-search" id="lang-search" placeholder="Search languages...">
       <ul class="lang-list" id="lang-list"></ul>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Caption timing</h2>
+    <p class="timing-hint">OpenEar sends captions when the speaker pauses, or after 10 seconds. This is how long it listens before a pause counts. Shorter gets captions up sooner, but with a few more wrong words. 5 seconds is the most accurate.</p>
+    <div class="timing-field">
+      <div class="timing-label">
+        <label for="min-chunk">Shortest phrase</label>
+        <span class="timing-value" id="min-chunk-value">5 s</span>
+      </div>
+      <input class="timing-slider" type="range" id="min-chunk" min="1" max="5" step="1" value="5">
     </div>
   </div>
 
@@ -750,6 +792,10 @@ async function updateStatus() {
     // Test Mic button — hide while capturing (meter is already live from capture)
     monitorBtn.style.display = data.capturing ? 'none' : '';
 
+    // Caption timing — leave the slider alone while it is being dragged or a
+    // save is in flight, so a poll cannot snap it back.
+    if (data.chunking && !chunkingBusy) applyChunking(data.chunking);
+
     // Sync local monitor state with server (e.g. if server restarted)
     if (!data.monitoring && isMonitoring) {
       isMonitoring = false;
@@ -890,6 +936,62 @@ async function toggleLang(code, enable) {
 }
 
 langSearch.addEventListener('input', renderLanguages);
+
+// ============================================================================
+// CAPTION TIMING
+// ============================================================================
+// How long to listen before a pause ends the phrase. The 10 s maximum is fixed on the
+// server. Releasing the slider saves; the live caption loop picks it up at once.
+
+const minChunk = document.getElementById('min-chunk');
+const minChunkValue = document.getElementById('min-chunk-value');
+
+let appliedChunkMin = 5;
+let chunkingBusy = false;   // dragging, or a save in flight
+let chunkSaveSeq = 0;
+
+function showChunkMin(seconds) {
+  minChunk.value = seconds;
+  minChunkValue.textContent = seconds + ' s';
+}
+
+function applyChunking(data) {
+  minChunk.min = data.floor;
+  minChunk.max = data.ceiling;
+  appliedChunkMin = data.min_seconds;
+  showChunkMin(data.min_seconds);
+}
+
+async function saveChunking() {
+  const seq = ++chunkSaveSeq;
+  chunkingBusy = true;
+  let error = null;
+  try {
+    const res = await fetch('/api/chunking', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ min_seconds: Number(minChunk.value) }),
+    });
+    const data = await res.json();
+    if (seq !== chunkSaveSeq) return;
+    if (!res.ok || data.error) error = data.error || 'Could not change caption timing';
+    else applyChunking(data);
+  } catch (e) {
+    if (seq !== chunkSaveSeq) return;
+    error = 'Could not change caption timing';
+  }
+  chunkingBusy = false;
+  if (error) {
+    showError(error);
+    showChunkMin(appliedChunkMin);
+  }
+}
+
+minChunk.addEventListener('input', () => {
+  chunkingBusy = true;
+  minChunkValue.textContent = minChunk.value + ' s';
+});
+minChunk.addEventListener('change', saveChunking);
 
 // Init
 loadServerInfo();

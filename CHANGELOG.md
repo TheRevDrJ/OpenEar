@@ -16,6 +16,16 @@ of the work.
 
 ---
 
+## 0.14.0 — Choose how soon captions appear
+
+- **The admin page has a Shortest phrase slider.** OpenEar normally listens for at least
+  5 seconds before a pause ends a phrase. That can now be lowered to as little as 1
+  second, while captions are running, and the PC remembers it. Captions come sooner, with
+  a few more wrong words: on 42 minutes of recorded narration, 5 seconds got 2.0% and
+  3.5% of words wrong in two recordings, and 1 second got 3.3% and 4.4%. The default is
+  still 5. The ten-second limit is fixed, because cutting people off mid-sentence is what
+  really hurts accuracy. Contributed in pull request 1.
+
 ## 0.13.2 — Full speed on laptops
 
 - **Windows no longer slows OpenEar down.** Windows 11 treats a program with no window

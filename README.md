@@ -139,6 +139,8 @@ Captions arrive a phrase at a time. OpenEar listens until the speaker pauses —
 
 So any given word appears between a moment and about ten seconds after it is spoken — the first word of a phrase waits the longest, the last hardly at all. Translated captions wait one step longer: translation works on whole sentences, so they appear when the sentence ends.
 
+**To get captions up sooner,** lower **Shortest phrase** on the admin page. It sets how long OpenEar listens before a pause ends the phrase, from 5 seconds (the default) down to 1, and you can change it while captions are running. In a test on 42 minutes of recorded narration, going from 5 to 1 shortened the typical phrase from about 7 seconds to 4, and wrong words went from about 3 in a hundred to 4. A speaker who rarely pauses will see less difference, because the ten-second limit doesn't change.
+
 **Tip:** open the service with a sentence that doesn't matter, such as telling people how to connect. The first phrase is the one everyone waits through with an empty screen.
 
 ## Roadmap
